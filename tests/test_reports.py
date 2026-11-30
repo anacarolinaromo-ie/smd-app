@@ -40,7 +40,7 @@ def test_balances(transactions):
 
 
 def test_balances_of_no_transactions():
-    assert reports.balances([]) == {"checking": 100}
+    assert reports.balances([]) == {}
 
 
 def test_a_transfer_is_not_spending():
