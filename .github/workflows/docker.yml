@@ -1,0 +1,74 @@
+name: Docker
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
+      - 'frontend/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/docker.yml'
+  workflow_dispatch:
+
+jobs:
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure a disposable database
+        run: echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+      - name: Build for linux/amd64
+        run: |
+          docker buildx build --platform linux/amd64 --load -t ledger-api:amd64 .
+          test "$(docker run --rm --entrypoint id ledger-api:amd64 -u)" != 0
+      - name: Start all three services
+        run: |
+          docker compose up --build -d
+          curl --retry 30 --retry-all-errors --retry-delay 2 --fail http://localhost:8000/api/accounts
+          curl --retry 15 --retry-all-errors --retry-delay 2 --fail http://localhost:8080/ | grep 'New transaction'
+      - name: Import the CSV and verify PostgreSQL and CORS
+        run: |
+          docker compose cp data/transactions.csv api:/tmp/transactions.csv
+          docker compose exec -T api ledger import /tmp/transactions.csv
+          python3 - <<'PY'
+          import json
+          from urllib.request import Request, urlopen
+
+          base = 'http://localhost:8000/api'
+          def get(path):
+              with urlopen(base + path) as response:
+                  return json.load(response)
+
+          assert get('/accounts') == [
+              {'name': 'checking', 'balance': '3349.10'},
+              {'name': 'savings', 'balance': '906.00'},
+          ]
+          assert len(get('/transactions')) == 56
+          request = Request(base + '/accounts', headers={'Origin': 'http://localhost:8080'})
+          with urlopen(request) as response:
+              assert response.headers['Access-Control-Allow-Origin'] == 'http://localhost:8080'
+          lunch = dict(date='2026-03-31', account='checking', description='Lunch with a client', category='restaurants', amount='-12.50')
+          request = Request(base + '/transactions', data=json.dumps(lunch).encode(), headers={'Content-Type': 'application/json'})
+          with urlopen(request) as response:
+              assert response.status == 201
+              assert json.load(response) == lunch | {'id': 57}
+          assert get('/accounts')[0]['balance'] == '3336.60'
+          PY
+          test "$(docker compose exec -T db psql -U ledger -d ledger -Atc 'SELECT amount FROM transactions WHERE id = 57')" = '-1250'
+      - name: Verify the named volume survives recreation
+        run: |
+          docker compose down
+          docker compose up -d
+          curl --retry 30 --retry-all-errors --retry-delay 2 --fail http://localhost:8000/api/accounts -o /tmp/accounts.json
+          python3 -c 'import json; assert json.load(open("/tmp/accounts.json"))[0]["balance"] == "3336.60"'
+          docker compose exec -T api ledger balance | grep '3336.60'
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop disposable containers
+        if: always()
+        run: docker compose down
