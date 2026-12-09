@@ -28,8 +28,8 @@ jobs:
       - name: Start all three services
         run: |
           docker compose up --build -d
-          curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8000/api/accounts
-          curl --retry 15 --retry-connrefused --retry-delay 2 --fail http://localhost:8080/ | grep 'New transaction'
+          curl --retry 30 --retry-all-errors --retry-delay 2 --fail http://localhost:8000/api/accounts
+          curl --retry 15 --retry-all-errors --retry-delay 2 --fail http://localhost:8080/ | grep 'New transaction'
       - name: Import the CSV and verify PostgreSQL and CORS
         run: |
           docker compose cp data/transactions.csv api:/tmp/transactions.csv
@@ -63,7 +63,7 @@ jobs:
         run: |
           docker compose down
           docker compose up -d
-          curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8000/api/accounts -o /tmp/accounts.json
+          curl --retry 30 --retry-all-errors --retry-delay 2 --fail http://localhost:8000/api/accounts -o /tmp/accounts.json
           python3 -c 'import json; assert json.load(open("/tmp/accounts.json"))[0]["balance"] == "3336.60"'
           docker compose exec -T api ledger balance | grep '3336.60'
       - name: Show logs on failure
